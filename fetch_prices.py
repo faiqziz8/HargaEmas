@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Monitor Harga Emas — robot pengambil harga harian (dijalankan GitHub Actions).
-v1.8.0  © 2026 Faiq Aziz
+v1.10.0  © 2026 Faiq Aziz
 
 Mengambil:
   - Harga emas dunia + riwayat s.d. 20 tahun          : Bundesbank (cadangan: LBMA, Yahoo, freegoldapi, stooq, datahub bulanan, gold-api)
@@ -22,7 +22,7 @@ import sys
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.8.0"
+VERSION = "1.10.0"
 DATA_FILE = os.environ.get("DATA_FILE", "prices.json")
 WIB = timezone(timedelta(hours=7))
 GRAM_PER_OZ = 31.1034768
@@ -619,6 +619,106 @@ def analyze(world, domestic, approx=False, now=None):
     }
 
 
+# ======================= RASIO EMAS/PERAK (GSR) =======================
+GSR_SILVER, GSR_GOLD, GSR_EQ = 80.0, 50.0, 59.65   # batas beli perak / beli emas / keseimbangan jangka panjang (Silver Institute, 1970-2026)
+
+
+def gsr_history_freegold():
+    """Rasio emas/perak sejak 1687 dari freegoldapi.com (MeasuringWorth + data modern). [[d, rasio]]"""
+    txt = get("https://freegoldapi.com/data/gold_silver_ratio_enriched.csv", timeout=60)
+    rows = list(csv.reader(io.StringIO(txt)))
+    hdr = [h.strip().lower() for h in rows[0]]
+    di = next(i for i, h in enumerate(hdr) if "date" in h or h == "year")
+    ri = next(i for i, h in enumerate(hdr) if "ratio" in h or "silver_oz" in h)
+    out = {}
+    for r in rows[1:]:
+        try:
+            d = r[di].strip()
+            d = (d + "-07-01") if len(d) == 4 else (d + "-15") if len(d) == 7 else d[:10]
+            v = float(r[ri])
+            if 1 < v < 500:
+                out[d] = round(v, 2)
+        except (ValueError, IndexError):
+            continue
+    if len(out) < 100:
+        raise RuntimeError(f"data sedikit ({len(out)})")
+    return out
+
+
+def silver_monthly_datahub():
+    """Cadangan: harga perak bulanan (USD/oz) sejak 1968 dari datahub.io."""
+    for u in ("https://datahub.io/energy-and-commodities/precious-metals-prices/_r/-/data/silver.csv",
+              "https://datahub.io/energy-and-commodities/precious-metals-prices/r/silver.csv"):
+        try:
+            out = parse_date_value_csv(get(u, timeout=40))
+            if len(out) > 100:
+                return out
+        except Exception as e:  # noqa: BLE001
+            log("datahub perak gagal:", e)
+    raise RuntimeError("datahub perak tidak tersedia")
+
+
+def silver_now():
+    j = json.loads(get("https://api.gold-api.com/price/XAG"))
+    return float(j["price"])
+
+
+def gsr_analysis(hist):
+    """Rekomendasi emas vs perak, 2 lapis seperti rumus emas:
+    LEVEL rasio (siapa yang murah?) x TREN rasio (sudah berbalik?)."""
+    if not hist or len(hist) < 30:
+        return None
+    d, r = hist[-1]
+    modern = [x[1] for x in hist if x[0] >= "1971-01-01"]
+    pct = sum(1 for v in modern if v <= r) / len(modern) if modern else None
+    avg = sum(modern) / len(modern) if modern else None
+    # deret hari kerja (titik bulanan diinterpolasi) untuk mengukur tren rasio
+    ser = interpolate_daily([{"d": a, "idr_g": v, "usd": v} for a, v in hist if a >= "1990-01-01"])
+    s = [x["idr_g"] for x in ser]
+    i = len(s) - 1
+    trend, info = None, {}
+    if i >= 260:
+        ma20 = sum(s[i - 19:i + 1]) / 20
+        ma20_prev = sum(s[i - 29:i - 9]) / 20
+        ma50 = sum(s[i - 49:i + 1]) / 50
+        ma200 = sum(s[i - 199:i + 1]) / 200
+        win = s[i - 251:i + 1]
+        hi_i = i - 251 + win.index(max(win))
+        lo_i = i - 251 + win.index(min(win))
+        chg20 = s[i] / s[i - 20] - 1
+        slope = ma20 / ma20_prev - 1
+        sign = 1 if r >= avg else -1      # sisi perak: rasio perlu MULAI TURUN; sisi emas: rasio perlu MULAI NAIK
+        days_ext = (i - hi_i) if sign > 0 else (i - lo_i)
+        t = 0
+        t += 25 if sign * (ma50 - s[i]) > 0 else (12 if abs(s[i] / ma50 - 1) < 0.03 else 0)
+        t += 20 if sign * -slope > 0.005 else (10 if abs(slope) <= 0.005 else 0)
+        t += 25 if days_ext >= 20 else 15 if days_ext >= 10 else 8 if days_ext >= 5 else 0
+        t += 15 if sign * -chg20 > 0.02 else (8 if abs(chg20) <= 0.02 else 0)
+        t += 15 if sign * (ma200 - s[i]) > 0 else 0
+        trend = t
+        info = {"ma20": round(ma20, 2), "ma50": round(ma50, 2), "ma200": round(ma200, 2), "chg20": round(chg20, 4),
+                "slope": round(slope, 4), "days_ext": days_ext}
+    if r >= GSR_SILVER:
+        side = "PERAK"
+    elif r <= GSR_GOLD:
+        side = "EMAS"
+    else:
+        side = "NETRAL"
+    if side == "NETRAL":
+        akey, frac = "NETRAL", None
+    elif trend is None or trend >= 50:
+        akey, frac = "BELI_" + side, 1.0
+    elif trend >= 25:
+        akey, frac = "CICIL_" + side, 0.5
+    else:
+        akey, frac = "KECIL_" + side, 1 / 3
+    return {"d": d, "r": r, "zone": side, "akey": akey, "frac": frac, "trend": trend, **info,
+            "pct": pct and round(pct, 3), "avg": avg and round(avg, 1),
+            "hi": max(modern) if modern else None, "lo": min(modern) if modern else None,
+            "eq": GSR_EQ, "buy_silver": GSR_SILVER, "buy_gold": GSR_GOLD,
+            "silver_up_if_eq": round(r / GSR_EQ - 1, 4)}
+
+
 # ======================= NOTIFIKASI =======================
 def ntfy(title, msg, priority="default", tags="moneybag"):
     if not NTFY_TOPIC:
@@ -804,6 +904,36 @@ def main():
         log("backtest gagal:", e)
         bt = data.get("backtest")
 
+    # ---- rasio emas/perak ----
+    gsr = {x[0]: x[1] for x in data.get("gsr", [])}
+    silver = {x["d"]: x for x in data.get("silver", [])}
+    if len(gsr) < 300 or now.weekday() == 0:
+        try:
+            gsr.update({d: v for d, v in gsr_history_freegold().items() if d not in silver})
+            status["rasio emas/perak"] = "freegoldapi ok"
+        except Exception as e:  # noqa: BLE001
+            status["rasio emas/perak"] = f"riwayat gagal: {str(e)[:50]}"
+        try:   # isi celah setelah data freegoldapi dengan perak bulanan datahub x emas bulanan
+            last_hist = max(gsr) if gsr else "0000"
+            sm = silver_monthly_datahub()
+            wm = {w["d"][:7]: w["usd"] for w in world}
+            for d, v in sm.items():
+                if d > last_hist and d[:7] in wm and v > 0:
+                    gsr[d] = round(wm[d[:7]] / v, 2)
+        except Exception as e:  # noqa: BLE001
+            log("celah GSR:", e)
+    try:
+        ag = silver_now()
+        au = spot_now()
+        kurs_last = world[-1]["kurs"] if world else None
+        silver[today] = {"d": today, "usd": round(ag, 3), "idr_g": round(ag * kurs_last / GRAM_PER_OZ) if kurs_last else None}
+        gsr[today] = round(au / ag, 2)
+    except Exception as e:  # noqa: BLE001
+        status["perak hari ini"] = f"gagal: {str(e)[:50]}"
+    gsr_list = [[d, gsr[d]] for d in sorted(gsr)]
+    silver_list = [silver[d] for d in sorted(silver)][-1200:]
+    gsr_a = gsr_analysis(gsr_list)
+
     # ---- notifikasi ----
     state = data.get("state", {})
     sig_log = data.get("signal_log", [])
@@ -885,8 +1015,20 @@ def main():
             if now < ev <= wk_end:
                 hari = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"][ev.weekday()]
                 lines.append(f"📅 {hari} {ev.strftime('%d/%m %H.%M')} WIB: {EV_NAME[kind]}")
+        if gsr_a:
+            lines.append(f"⚖️ Rasio emas/perak {gsr_a['r']:.1f} → " + {
+                "BELI_PERAK": "beli perak", "CICIL_PERAK": "cicil perak", "KECIL_PERAK": "cicil perak kecil",
+                "BELI_EMAS": "beli emas", "CICIL_EMAS": "cicil emas", "KECIL_EMAS": "cicil emas kecil", "NETRAL": "netral"}[gsr_a["akey"]])
         ntfy("Ringkasan emas minggu ini", "\n".join(lines), priority="low", tags="newspaper")
         state["week_sent"] = week
+    if gsr_a and state.get("gsr_key") and gsr_a["akey"] != state.get("gsr_key") and gsr_a["akey"] != "NETRAL":
+        met = "perak" if gsr_a["zone"] == "PERAK" else "emas"
+        txt = {"BELI": f"BELI {met.upper()}: {met} murah relatif & tren rasio sudah berbalik.",
+               "CICIL": f"CICIL {met}: {met} murah relatif, rasio mulai berbalik — beli ±1/2 porsi.",
+               "KECIL": f"Cicil {met} kecil (±1/3): {met} murah relatif tapi rasio masih bergerak menjauh."}[gsr_a["akey"].split("_")[0]]
+        ntfy(f"Rasio emas/perak {gsr_a['r']:.1f}", txt, priority="high" if gsr_a["akey"].startswith("BELI") else "default", tags="scales")
+    if gsr_a:
+        state["gsr_key"] = gsr_a["akey"]
     if not last_dom.get("ubs_jual") and state.get("warn_day") != today and now.hour >= 13:
         ntfy("Harga UBS gagal diambil", "Masukkan manual lewat Actions > Run workflow, atau cek log.",
              priority="low", tags="warning")
@@ -902,6 +1044,9 @@ def main():
         "antam_hist": antam_hist,
         "backtest": bt,
         "dep_rates": dep,
+        "gsr": gsr_list,
+        "gsr_analysis": gsr_a,
+        "silver": silver_list,
         "signal_log": sig_log,
         "state": state,
         "settings": {"target_ubs": TARGET_UBS, "target_antam": TARGET_ANTAM, "buy_score": BUY_SCORE},

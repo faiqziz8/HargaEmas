@@ -146,7 +146,7 @@ textarea{font-size:12px;min-height:90px}
 <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
 
 <script>
-const VERSION = "1.8.0", YEAR = 2026;
+const VERSION = "1.10.0", YEAR = 2026;
 let DATA = null, chart = null, range = 90, simBrand = "ubs", VIEW = "home", fromCache = false;
 const series = { ubs: true, antam: true, world: true, ma: false };
 const store = { get: (k, d) => { try { const v = localStorage.getItem("emas." + k); return v == null ? d : v; } catch (e) { return d; } },
@@ -413,6 +413,9 @@ function vHome() {
     <div class="chartbox"><canvas id="chart"></canvas></div>
     <div class="sub" id="chartNote" style="margin-top:8px"></div>
   </div>
+  ${DATA.gsr_analysis ? (() => { const G = DATA.gsr_analysis, col = G.zone === "PERAK" ? "var(--blue)" : G.zone === "EMAS" ? "var(--gold)" : "var(--mute)";
+    return `<a href="#analisa" style="text-decoration:none;color:inherit"><div class="card" style="display:flex;justify-content:space-between;align-items:center"><div><h2 style="margin:0 0 2px">${L("Rasio emas/perak", "Gold/silver ratio")}</h2><span class="sub">${L("1 ons emas = ", "1 oz gold = ")}${N(G.r, 1)} ${L("ons perak", "oz silver")}</span></div>
+      <span class="zone" style="background:color-mix(in srgb,${col} 18%,transparent);color:${col}">${GZ(GKEY(G))}</span></div></a>`; })() : ""}
   ${nextEv ? `<a href="#analisa" style="text-decoration:none;color:inherit"><div class="card"><h2>${L("Peristiwa terdekat", "Next market event")}</h2>${evRow(nextEv)}</div></a>` : ""}`;
   $("ranges").onclick = e => { const t = e.target.closest(".tab"); if (!t) return; range = +t.dataset.r; [...$("ranges").children].forEach(x => x.classList.toggle("on", x === t)); drawChart(); };
   $("series").onclick = e => { const t = e.target.closest(".tab"); if (!t) return; series[t.dataset.s] = !series[t.dataset.s]; t.classList.toggle("on", series[t.dataset.s]); drawChart(); };
@@ -506,6 +509,7 @@ function vAnalisa() {
     h += `<details style="margin-top:10px"><summary>${L("Indikator", "Indicators")}</summary><table style="margin-top:6px">${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("")}</table></details>`;
   } else h += `<div class="empty">${L("Belum ada analisa.", "No analysis yet.")}</div>`;
   h += `</div>`;
+  h += gsrCard();
   // riwayat sinyal / backtest
   h += `<div class="card"><h2>${L("Seberapa bisa dipercaya sinyalnya?", "How reliable is the signal?")}</h2>`;
   if (BT && BT.stats) {
@@ -532,6 +536,72 @@ function vAnalisa() {
   h += `<div class="card"><h2>${L("Kalender peristiwa penting", "Key market calendar")}</h2>${up.map(evRow).join("") || `<div class="empty">—</div>`}
     <div class="sub" style="margin-top:8px">${L("Sumber: jadwal resmi The Fed (federalreserve.gov) dan BLS. Waktu dalam WIB.", "Sources: official Fed (federalreserve.gov) and BLS schedules. Times in WIB.")}</div></div>`;
   el.innerHTML = h;
+  gsrWire();
+}
+
+/* ================= RASIO EMAS / PERAK ================= */
+let gsrChart = null, gsrRange = 200000;
+const GZ = z => ({ PERAK: L("BELI PERAK", "BUY SILVER"), EMAS: L("BELI EMAS", "BUY GOLD"), NETRAL: L("NETRAL", "NEUTRAL"),
+  BELI_PERAK: L("BELI PERAK", "BUY SILVER"), CICIL_PERAK: L("CICIL PERAK", "ACCUM. SILVER"), KECIL_PERAK: L("CICIL PERAK KECIL", "SMALL SILVER"),
+  BELI_EMAS: L("BELI EMAS", "BUY GOLD"), CICIL_EMAS: L("CICIL EMAS", "ACCUM. GOLD"), KECIL_EMAS: L("CICIL EMAS KECIL", "SMALL GOLD") }[z] || z);
+const GKEY = G => G.akey || G.zone;
+function gsrCard() {
+  const G = DATA.gsr_analysis, S = DATA.silver || [], ag = S[S.length - 1];
+  if (!G) return `<div class="card"><h2>${L("Rasio emas/perak (GSR)", "Gold/silver ratio (GSR)")}</h2><div class="empty">${L("Muncul setelah robot v1.9.0 berjalan.", "Appears after robot v1.9.0 runs.")}</div></div>`;
+  const col = G.zone === "PERAK" ? "var(--blue)" : G.zone === "EMAS" ? "var(--gold)" : "var(--mute)";
+  const met = G.zone === "PERAK" ? L("perak", "silver") : L("emas", "gold");
+  const step = { BELI: L(`✅ Tren rasio sudah berbalik — waktu yang baik menambah ${met} (porsi penuh, tetap 2–3 tahap).`, `✅ The ratio's trend has turned — a good time to add ${met} (full allocation, still in 2–3 tranches).`),
+    CICIL: L(`Rasio mulai berbalik tapi belum terkonfirmasi — beli ±1/2 porsi ${met}, sisanya saat tren rasio jelas.`, `The ratio is starting to turn but isn't confirmed — buy ~1/2 of your ${met} allocation, the rest once the trend is clear.`),
+    KECIL: L(`⚠️ Rasio masih terus bergerak menjauh (${met} masih jatuh relatif) — cicil kecil saja (±1/3), tunggu rasio berhenti membuat rekor baru.`, `⚠️ The ratio is still stretching (${met} still falling in relative terms) — buy small (~1/3) and wait until the ratio stops making new extremes.`) }[(G.akey || "").split("_")[0]] || "";
+  const adv = { PERAK: L(`Perak sedang <b>murah dibanding emas</b>: 1 ons emas setara ${N(G.r, 1)} ons perak, jauh di atas keseimbangan jangka panjang (±${N(G.eq, 0)}). Kalau rasio kembali ke ${N(G.eq, 0)} sementara emas diam, perak berpotensi naik ±${P(G.silver_up_if_eq, 0)}. Pertimbangkan sebagian alokasi ke perak.`,
+      `Silver is <b>cheap relative to gold</b>: 1 oz of gold buys ${N(G.r, 1)} oz of silver, well above the long-run equilibrium (~${N(G.eq, 0)}). If the ratio returns to ${N(G.eq, 0)} with gold flat, silver could rise ~${P(G.silver_up_if_eq, 0)}. Consider allocating part to silver.`),
+    EMAS: L(`Emas sedang <b>murah dibanding perak</b> (rasio ${N(G.r, 1)} ≤ ${N(G.buy_gold, 0)}). Utamakan emas; perak relatif mahal.`, `Gold is <b>cheap relative to silver</b> (ratio ${N(G.r, 1)} ≤ ${N(G.buy_gold, 0)}). Favour gold; silver is relatively expensive.`),
+    NETRAL: L(`Rasio ${N(G.r, 1)} berada di zona wajar (${N(G.buy_gold, 0)}–${N(G.buy_silver, 0)}). Tidak ada keunggulan jelas — ikuti rekomendasi emas biasa.`, `Ratio ${N(G.r, 1)} is in the fair zone (${N(G.buy_gold, 0)}–${N(G.buy_silver, 0)}). No clear edge — follow the normal gold recommendation.`) }[G.zone];
+  return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><h2 style="margin:0">${L("Rasio emas/perak (GSR)", "Gold/silver ratio (GSR)")}</h2>
+    <span class="zone" style="background:color-mix(in srgb,${col} 18%,transparent);color:${col}">${GZ(GKEY(G))}</span></div>
+    <div class="big">${N(G.r, 1)} <span class="sub" style="font-size:13px;font-weight:400">${L("ons perak per 1 ons emas", "oz silver per 1 oz gold")}</span></div>
+    <div class="advice" style="font-size:14px">${adv}</div>
+    ${G.trend != null && G.zone !== "NETRAL" ? `<div class="kpi" style="margin-top:10px;grid-template-columns:1fr">
+      <div><span>${L("Tren rasio (sudah berbalik?)", "Ratio trend (turned?)")}</span><b>${G.trend}/100</b><div class="bar"><i style="width:${G.trend}%;background:var(--blue)"></i></div>
+      <span>${G.zone === "PERAK" ? L(`${G.days_ext} hari sejak rasio tertinggi 1 tahun`, `${G.days_ext} days since the ratio's 1-year high`) : L(`${G.days_ext} hari sejak rasio terendah 1 tahun`, `${G.days_ext} days since the ratio's 1-year low`)} · ${L("1 bulan", "1 month")} ${SP(G.chg20)}</span></div></div>
+      <div class="res">${step}</div>` : ""}
+    <div class="tabs" id="gsrRanges" style="margin-top:12px">${[[1826, "5T", "5Y"], [7305, "20T", "20Y"], [18262, "50T", "50Y"], [36525, "100T", "100Y"], [200000, L("Semua", "All"), "All"]]
+      .map(([r, a, b]) => `<span class="tab ${r === gsrRange ? "on" : ""}" data-r="${r}">${L(a, b)}</span>`).join("")}</div>
+    <div class="chartbox" style="height:240px"><canvas id="gsrChart"></canvas></div>
+    <table style="margin-top:10px">
+      <tr><td><span style="color:var(--blue)">■</span> ${L("Zona perak (rasio ≥)", "Silver zone (ratio ≥)")}</td><td>${N(G.buy_silver, 0)}</td></tr>
+      <tr><td><span style="color:var(--gold)">■</span> ${L("Zona emas (rasio ≤)", "Gold zone (ratio ≤)")}</td><td>${N(G.buy_gold, 0)}</td></tr>
+      <tr><td colspan="2" class="sub" style="text-align:left">${L("Di dalam zona: tren rasio ≥50 → BELI · 25–49 → CICIL (½) · <25 → CICIL KECIL (⅓).", "Inside a zone: ratio trend ≥50 → BUY · 25–49 → ACCUMULATE (½) · <25 → SMALL (⅓).")}</td></tr>
+      <tr><td>${L("Keseimbangan jangka panjang (1970–2026)", "Long-run equilibrium (1970–2026)")}</td><td>${N(G.eq, 2)}</td></tr>
+      <tr><td>${L("Rata-rata sejak 1971", "Average since 1971")}</td><td>${N(G.avg, 1)}</td></tr>
+      <tr><td>${L("Rentang sejak 1971", "Range since 1971")}</td><td>${N(G.lo, 0)} – ${N(G.hi, 0)}</td></tr>
+      <tr><td>${L("Rasio sekarang lebih tinggi dari", "Current ratio higher than")}</td><td>${P(G.pct, 0)} ${L("waktu", "of the time")}</td></tr>
+      ${ag ? `<tr><td>${L("Harga perak", "Silver price")}</td><td>$${N(ag.usd, 2)}/oz${ag.idr_g ? " · " + R(ag.idr_g) + "/g" : ""}</td></tr>` : ""}</table>
+    <div class="sub" style="margin-top:8px">${L("Sebelum 1971 harga perak/emas banyak diatur pemerintah (standar emas), jadi zona beli dinilai dari era harga bebas. Perak lebih bergejolak dan selisih jual-belinya biasanya lebih besar dari emas; ini sinyal alokasi relatif, bukan jaminan naik.",
+      "Before 1971 prices were largely fixed (gold standard), so buy zones are judged on the free-market era. Silver is more volatile and its buy-sell spread is usually wider than gold's; this is a relative-allocation signal, not a guarantee.")}
+      ${L("Sumber: freegoldapi.com (MeasuringWorth, World Bank), gold-api.com.", "Sources: freegoldapi.com (MeasuringWorth, World Bank), gold-api.com.")}</div></div>`;
+}
+function gsrWire() {
+  if (!$("gsrChart")) return;
+  $("gsrRanges").onclick = e => { const t = e.target.closest(".tab"); if (!t) return; gsrRange = +t.dataset.r; [...$("gsrRanges").children].forEach(x => x.classList.toggle("on", x === t)); drawGsr(); };
+  drawGsr();
+}
+function drawGsr() {
+  if (typeof Chart === "undefined") return;
+  const G = DATA.gsr_analysis, cut = new Date(); cut.setDate(cut.getDate() - gsrRange); const cutS = cut.toISOString().slice(0, 10);
+  let pts = (DATA.gsr || []).filter(x => x[0] >= cutS);
+  if (pts.length > 900) { const k = Math.ceil(pts.length / 900); pts = pts.filter((x, i) => i % k === 0 || i === pts.length - 1); }
+  const lab = pts.map(x => gsrRange > 4000 ? x[0].slice(0, 4) : fmtD(x[0]));
+  const flat = (v, c, d) => ({ label: "", data: pts.map(() => v), borderColor: c, borderDash: d, borderWidth: 1.2, pointRadius: 0 });
+  const tick = css("--mute"), grid = css("--grid");
+  if (gsrChart) gsrChart.destroy();
+  gsrChart = new Chart($("gsrChart"), { type: "line", data: { labels: lab, datasets: [
+      { label: "GSR", data: pts.map(x => x[1]), borderColor: css("--text"), borderWidth: 1.6, pointRadius: pts.map((x, i) => i === pts.length - 1 ? 3.5 : 0), backgroundColor: css("--text") },
+      flat(G.buy_silver, css("--blue"), [6, 4]), flat(G.buy_gold, css("--gold"), [6, 4]), flat(G.eq, css("--mute"), [2, 3])] },
+    options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { filter: it => it.datasetIndex === 0, callbacks: { title: it => pts[it[0].dataIndex][0], label: c => "GSR " + N(c.parsed.y, 1) } } },
+      scales: { x: { ticks: { color: tick, maxTicksLimit: 6, maxRotation: 0, font: { size: 10.5 } }, grid: { color: grid } },
+        y: { ticks: { color: tick, font: { size: 10.5 } }, grid: { color: grid } } } } });
 }
 
 /* ================= PORTOFOLIO ================= */
