@@ -146,7 +146,7 @@ textarea{font-size:12px;min-height:90px}
 <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
 
 <script>
-const VERSION = "1.10.0", YEAR = 2026;
+const VERSION = "1.10.2", YEAR = 2026;
 let DATA = null, chart = null, range = 90, simBrand = "ubs", VIEW = "home", fromCache = false;
 const series = { ubs: true, antam: true, world: true, ma: false };
 const store = { get: (k, d) => { try { const v = localStorage.getItem("emas." + k); return v == null ? d : v; } catch (e) { return d; } },
@@ -432,7 +432,7 @@ function drawChart() {
   const maMap = {}; Wd.forEach((x, i) => maMap[x.d] = [m50[i], m200[i]]);
   const AS = antamSeries();
   let dates = [...new Set([...W.map(x => x.d), ...D.map(x => x.d), ...Object.keys(AS.map)])].filter(d => d >= cutS).sort();
-  if (dates.length > 900) { const k = Math.ceil(dates.length / 900); dates = dates.filter((d, i) => i % k === 0 || i === dates.length - 1 || dMap[d]); }
+  if (range > 200) dates = bucketDates(dates, range);
   const radii = arr => { const n = arr.filter(v => v != null).length; let li = -1; arr.forEach((v, i) => { if (v != null) li = i; }); return arr.map((v, i) => v == null ? 0 : (n < 60 || i === li) ? 3.5 : 0); };
   const line = (label, data, color, x = {}) => ({ label, data, borderColor: color, backgroundColor: color, spanGaps: true, pointRadius: 0, borderWidth: 1.6, ...x });
   const ds = [];
@@ -539,6 +539,20 @@ function vAnalisa() {
   gsrWire();
 }
 
+/* ====== sumbu waktu seragam: satu titik per periode agar jarak di grafik sebanding dengan waktu ====== */
+function bucketDates(dates, rangeDays) {
+  const key = rangeDays > 1100 ? (d => d.slice(0, 7)) : rangeDays > 200 ? (d => { const t = new Date(d + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7)); return t.toISOString().slice(0, 10); }) : (d => d);
+  const last = new Map(); for (const d of dates) last.set(key(d), d);
+  // isi periode kosong (mis. bulan tanpa data) agar celah tetap selebar waktunya
+  const keys = [...last.keys()].sort(); if (!keys.length) return [];
+  if (rangeDays > 1100) {
+    const out = []; let [y, m] = keys[0].split("-").map(Number); const [ye, me] = keys[keys.length - 1].split("-").map(Number);
+    while (y < ye || (y === ye && m <= me)) { const k = `${y}-${String(m).padStart(2, "0")}`; out.push(last.get(k) || k + "-15"); m++; if (m > 12) { m = 1; y++; } }
+    return out;
+  }
+  return keys.map(k => last.get(k));
+}
+
 /* ================= RASIO EMAS / PERAK ================= */
 let gsrChart = null, gsrRange = 200000;
 const GZ = z => ({ PERAK: L("BELI PERAK", "BUY SILVER"), EMAS: L("BELI EMAS", "BUY GOLD"), NETRAL: L("NETRAL", "NEUTRAL"),
@@ -567,7 +581,7 @@ function gsrCard() {
       <div class="res">${step}</div>` : ""}
     <div class="tabs" id="gsrRanges" style="margin-top:12px">${[[1826, "5T", "5Y"], [7305, "20T", "20Y"], [18262, "50T", "50Y"], [36525, "100T", "100Y"], [200000, L("Semua", "All"), "All"]]
       .map(([r, a, b]) => `<span class="tab ${r === gsrRange ? "on" : ""}" data-r="${r}">${L(a, b)}</span>`).join("")}</div>
-    <div class="chartbox" style="height:240px"><canvas id="gsrChart"></canvas></div>
+    <div class="chartbox" style="height:300px"><canvas id="gsrChart"></canvas></div>
     <table style="margin-top:10px">
       <tr><td><span style="color:var(--blue)">■</span> ${L("Zona perak (rasio ≥)", "Silver zone (ratio ≥)")}</td><td>${N(G.buy_silver, 0)}</td></tr>
       <tr><td><span style="color:var(--gold)">■</span> ${L("Zona emas (rasio ≤)", "Gold zone (ratio ≤)")}</td><td>${N(G.buy_gold, 0)}</td></tr>
@@ -589,19 +603,30 @@ function gsrWire() {
 function drawGsr() {
   if (typeof Chart === "undefined") return;
   const G = DATA.gsr_analysis, cut = new Date(); cut.setDate(cut.getDate() - gsrRange); const cutS = cut.toISOString().slice(0, 10);
-  let pts = (DATA.gsr || []).filter(x => x[0] >= cutS);
-  if (pts.length > 900) { const k = Math.ceil(pts.length / 900); pts = pts.filter((x, i) => i % k === 0 || i === pts.length - 1); }
-  const lab = pts.map(x => gsrRange > 4000 ? x[0].slice(0, 4) : fmtD(x[0]));
-  const flat = (v, c, d) => ({ label: "", data: pts.map(() => v), borderColor: c, borderDash: d, borderWidth: 1.2, pointRadius: 0 });
-  const tick = css("--mute"), grid = css("--grid");
+  const raw = (DATA.gsr || []).filter(x => x[0] >= cutS), gm = new Map(raw.map(x => [x[0], x[1]]));
+  const span = raw.length ? (toT(raw[raw.length - 1][0]) - toT(raw[0][0])) / 864e5 : 0;
+  let grid0 = raw.length ? bucketDates(raw.map(x => x[0]), span) : [];
+  if (span > 60000) grid0 = grid0.filter((d, i) => i % 12 === 0 || i === grid0.length - 1);   // >160 thn: 1 titik per tahun
+  else if (span > 20000) grid0 = grid0.filter((d, i) => i % 3 === 0 || i === grid0.length - 1);
+  const pts = grid0.map(d => [d, gm.has(d) ? gm.get(d) : null]);
+  const lab = pts.map(x => span > 1100 ? x[0].slice(0, 4) : fmtD(x[0]));
+  const blue = css("--blue"), gold = css("--gold"), tick = css("--mute"), grid = css("--grid");
+  const tint = (c, a) => `color-mix(in srgb, ${c} ${a}%, transparent)`;
+  const vals = pts.map(x => x[1]);
+  const ymax = Math.max(110, ...vals.filter(v => v != null)) + 5;
+  const line = (label, v, c, extra) => ({ label, data: pts.map(() => v), borderColor: c, borderWidth: 2, borderDash: [7, 4], pointRadius: 0, ...extra });
   if (gsrChart) gsrChart.destroy();
   gsrChart = new Chart($("gsrChart"), { type: "line", data: { labels: lab, datasets: [
-      { label: "GSR", data: pts.map(x => x[1]), borderColor: css("--text"), borderWidth: 1.6, pointRadius: pts.map((x, i) => i === pts.length - 1 ? 3.5 : 0), backgroundColor: css("--text") },
-      flat(G.buy_silver, css("--blue"), [6, 4]), flat(G.buy_gold, css("--gold"), [6, 4]), flat(G.eq, css("--mute"), [2, 3])] },
+      { label: L("Rasio emas/perak", "Gold/silver ratio"), data: vals, spanGaps: true, borderColor: css("--text"), backgroundColor: css("--text"), borderWidth: 1.8,
+        pointRadius: pts.map((x, i) => i === pts.length - 1 ? 4 : 0) },
+      line(L(`Batas atas ${N(G.buy_silver, 0)} — zona beli perak`, `Upper ${N(G.buy_silver, 0)} — silver zone`), G.buy_silver, blue, { fill: "end", backgroundColor: tint(blue, 13) }),
+      line(L(`Batas bawah ${N(G.buy_gold, 0)} — zona beli emas`, `Lower ${N(G.buy_gold, 0)} — gold zone`), G.buy_gold, gold, { fill: "start", backgroundColor: tint(gold, 15) }),
+      line(L(`Keseimbangan ${N(G.eq, 1)}`, `Equilibrium ${N(G.eq, 1)}`), G.eq, tick, { borderDash: [2, 3], borderWidth: 1.4 })] },
     options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: "index", intersect: false },
-      plugins: { legend: { display: false }, tooltip: { filter: it => it.datasetIndex === 0, callbacks: { title: it => pts[it[0].dataIndex][0], label: c => "GSR " + N(c.parsed.y, 1) } } },
+      plugins: { legend: { display: true, position: "bottom", labels: { color: tick, boxWidth: 14, boxHeight: 8, font: { size: 10.5 }, usePointStyle: false } },
+        tooltip: { filter: it => it.datasetIndex === 0, callbacks: { title: it => pts[it[0].dataIndex][0], label: c => "GSR " + N(c.parsed.y, 1) } } },
       scales: { x: { ticks: { color: tick, maxTicksLimit: 6, maxRotation: 0, font: { size: 10.5 } }, grid: { color: grid } },
-        y: { ticks: { color: tick, font: { size: 10.5 } }, grid: { color: grid } } } } });
+        y: { min: 0, max: Math.ceil(ymax / 10) * 10, ticks: { color: tick, font: { size: 10.5 }, stepSize: 10 }, grid: { color: grid } } } } });
 }
 
 /* ================= PORTOFOLIO ================= */

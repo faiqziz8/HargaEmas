@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Monitor Harga Emas — robot pengambil harga harian (dijalankan GitHub Actions).
-v1.10.0  © 2026 Faiq Aziz
+v1.10.2  © 2026 Faiq Aziz
 
 Mengambil:
   - Harga emas dunia + riwayat s.d. 20 tahun          : Bundesbank (cadangan: LBMA, Yahoo, freegoldapi, stooq, datahub bulanan, gold-api)
@@ -22,7 +22,7 @@ import sys
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.10.0"
+VERSION = "1.10.2"
 DATA_FILE = os.environ.get("DATA_FILE", "prices.json")
 WIB = timezone(timedelta(hours=7))
 GRAM_PER_OZ = 31.1034768
@@ -645,6 +645,16 @@ def gsr_history_freegold():
     return out
 
 
+# Titik rasio terverifikasi dari laporan pasar, untuk mengisi celah sebelum data harian robot terkumpul.
+GSR_SEED = {
+    "2026-10-28": 75.1,    # USAGOLD daily report 28 Okt 2026
+    "2026-10-31": 79.0,    # Kitco, kinerja per 31 Okt 2026 ("near 79")
+    "2026-11-11": 76.6,    # USAGOLD: emas $4.034,21 / perak $52,67
+    "2026-11-16": 82.2,    # USAGOLD: emas $3.859,27 / perak $46,97
+    "2026-11-24": 86.93,   # USAGOLD Gold/Silver Ratio Today
+}
+
+
 def silver_monthly_datahub():
     """Cadangan: harga perak bulanan (USD/oz) sejak 1968 dari datahub.io."""
     for u in ("https://datahub.io/energy-and-commodities/precious-metals-prices/_r/-/data/silver.csv",
@@ -669,7 +679,11 @@ def gsr_analysis(hist):
     if not hist or len(hist) < 30:
         return None
     d, r = hist[-1]
-    modern = [x[1] for x in hist if x[0] >= "1971-01-01"]
+    by_month = {}
+    for a, v in hist:
+        if a >= "1971-01-01":
+            by_month[a[:7]] = v          # satu nilai per bulan agar data harian tidak terlalu berbobot
+    modern = list(by_month.values())
     pct = sum(1 for v in modern if v <= r) / len(modern) if modern else None
     avg = sum(modern) / len(modern) if modern else None
     # deret hari kerja (titik bulanan diinterpolasi) untuk mengukur tren rasio
@@ -930,6 +944,8 @@ def main():
         gsr[today] = round(au / ag, 2)
     except Exception as e:  # noqa: BLE001
         status["perak hari ini"] = f"gagal: {str(e)[:50]}"
+    for d, v in GSR_SEED.items():
+        gsr.setdefault(d, v)
     gsr_list = [[d, gsr[d]] for d in sorted(gsr)]
     silver_list = [silver[d] for d in sorted(silver)][-1200:]
     gsr_a = gsr_analysis(gsr_list)
